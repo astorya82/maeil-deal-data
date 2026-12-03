@@ -2,6 +2,7 @@ name: fetch-deals
 on:
   schedule:
     - cron: '17 */2 * * *'   # 2시간마다 (UTC 기준, 17분)
+    - cron: '35 22 * * *'    # 매일 한국 07:35 (골드박스 교체 직후)
   workflow_dispatch: {}
 permissions:
   contents: write
