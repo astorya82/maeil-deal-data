@@ -48,6 +48,8 @@ const seen = new Set();
 const add = (list, cat) => list.forEach((r) => {
   const p = map(r, cat);
   if (!p.id || !p.url || !p.image || !p.price || seen.has(p.id)) return;
+  // 숙박·레저 이용권 같은 여행 상품은 특가 목록에서 뺀다
+  if (/투어|여행|항공|숙박/.test(p.categoryName || '') || /travel/i.test(p.image)) return;
   seen.add(p.id); items.push(p);
 });
 let fails = 0;
