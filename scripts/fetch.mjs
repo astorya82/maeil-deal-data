@@ -37,6 +37,11 @@ async function call(path, params) {
   if (!res.ok || String(body.rCode ?? '0') !== '0') throw new Error(`${path} ${res.status} ${body.rMessage ?? ''}`);
   return Array.isArray(body.data) ? body.data : [];
 }
+// 더 큰 이미지(512x512)를 먼저 요청하고, 거부되면 기본 크기로 다시 요청
+async function get(path, params) {
+  try { return await call(path, { ...params, imageSize: '512x512' }); }
+  catch (e) { console.error(`imageSize 거부: ${e.message}`); return call(path, params); }
+}
 const map = (r, cat) => ({
   id: String(r.productId),
   name: r.productName,
@@ -62,12 +67,12 @@ const add = (list, cat) => list.forEach((r) => {
   seen.add(p.id); items.push(p);
 });
 let fails = 0;
-try { add(await call(`${BASE}/goldbox`, { subId: SUB_ID }), 'gold'); } catch (e) { fails++; console.error(e.message); }
+try { add(await get(`${BASE}/goldbox`, { subId: SUB_ID }), 'gold'); } catch (e) { fails++; console.error(e.message); }
 for (const [cat, id] of Object.entries(CATS)) {
   // limit 50을 거부하면 기존 값 20으로 한 번 더 시도
   let list = null;
   for (const lim of [LIMIT, 20]) {
-    try { list = await call(`${BASE}/bestcategories/${id}`, { limit: String(lim), subId: SUB_ID }); break; }
+    try { list = await get(`${BASE}/bestcategories/${id}`, { limit: String(lim), subId: SUB_ID }); break; }
     catch (e) { console.error(`limit ${lim}: ${e.message}`); }
   }
   if (list) add(list, cat); else fails++;
