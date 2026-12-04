@@ -3,7 +3,12 @@ on:
   schedule:
     - cron: '17 0-20/2 * * *'   # 2시간마다 (UTC 기준, 17분. 22시는 아래 실행과 겹쳐 제외)
     - cron: '35 22 * * *'    # 매일 한국 07:35 (골드박스 교체 직후)
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      bulk:
+        description: '키워드 전부 한꺼번에 검색 (최대 110회 호출)'
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency: fetch-deals
@@ -19,6 +24,7 @@ jobs:
         env:
           COUPANG_ACCESS_KEY: ${{ secrets.COUPANG_ACCESS_KEY }}
           COUPANG_SECRET_KEY: ${{ secrets.COUPANG_SECRET_KEY }}
+          BULK: ${{ inputs.bulk }}
       - name: commit
         run: |
           if [ -n "$(git status --porcelain deals.json)" ]; then
