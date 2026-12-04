@@ -49,6 +49,7 @@ const map = (r, cat) => ({
   image: r.productImage,
   url: r.productUrl,
   isRocket: !!r.isRocket,
+  isRocketFresh: r.categoryName === '로켓프레시' || String(r.productName).startsWith('[로켓프레시]'),
   isFreeShipping: !!r.isFreeShipping,
   cat,
   categoryName: r.categoryName,
