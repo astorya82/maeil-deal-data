@@ -1,5 +1,5 @@
 // 매일 초특가 데이터 수집기 — GitHub Actions에서 2시간마다 1회 실행.
-// 쿠팡 파트너스 API 호출: 골드박스 1 + 카테고리 6 = 실행당 7회 (시간당 약 3.5회).
+// 쿠팡 파트너스 API 호출: 골드박스 1 + 카테고리 4 = 실행당 5회 (시간당 약 2.5회).
 // 키는 GitHub Secrets(COUPANG_ACCESS_KEY / COUPANG_SECRET_KEY)에서만 읽는다.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,12 +12,12 @@ if (!AK || !SK) { console.log('키 없음: 건너뜀'); process.exit(0); }
 const HOST = 'https://api-gateway.coupang.com';
 const BASE = '/v2/providers/affiliate_open_api/apis/openapi/v1/products';
 // 앱 카테고리 키 → 쿠팡 카테고리 ID
-const CATS = { food: 1012, living: 1014, kitchen: 1013, appliance: 1016, beauty: 1010, fashion: 1001 };
-// 카테고리당 요청 개수(가격 상한·개수 제한으로 걸러내므로 넉넉히 받는다)
-const LIMIT = 50;
-const MAX_PRICE = 15000;
-// 파일에 담을 카테고리별 최대 개수
-const QUOTA = { gold: 5, food: 20, living: 10, kitchen: 10, appliance: 10, beauty: 10, fashion: 10 };
+const CATS = { food: 1012, living: 1014, kitchen: 1013, beauty: 1010 };
+// 카테고리당 요청 개수. bestcategories의 최대값 100 (기본 20)
+const LIMIT = 100;
+const MAX_PRICE = 10000;
+// 파일에 담을 카테고리별 최대 개수(싼 것부터). 식품은 받은 만큼 전부
+const QUOTA = { gold: 5, food: LIMIT, living: 30, kitchen: 20, beauty: 20 };
 // 이보다 적게 남으면 새로 쓰지 않고 기존 파일을 유지한다
 const MIN_ITEMS = 30;
 
@@ -58,7 +58,8 @@ const map = (r, cat) => ({
 const items = [];
 const seen = new Set();
 const count = {};
-const add = (list, cat) => list.forEach((r) => {
+// 가격 낮은 순으로 정렬한 뒤 QUOTA만큼 남긴다
+const add = (list, cat) => [...list].sort((a, b) => Number(a.productPrice) - Number(b.productPrice)).forEach((r) => {
   const p = map(r, cat);
   if (!p.id || !p.url || !p.image || !p.price || seen.has(p.id)) return;
   // 숙박·레저 이용권 같은 여행 상품은 특가 목록에서 뺀다
@@ -70,7 +71,7 @@ const add = (list, cat) => list.forEach((r) => {
 let fails = 0;
 try { add(await get(`${BASE}/goldbox`, { subId: SUB_ID }), 'gold'); } catch (e) { fails++; console.error(e.message); }
 for (const [cat, id] of Object.entries(CATS)) {
-  // limit 50을 거부하면 기존 값 20으로 한 번 더 시도
+  // limit 100을 거부하면 기존 값 20으로 한 번 더 시도
   let list = null;
   for (const lim of [LIMIT, 20]) {
     try { list = await get(`${BASE}/bestcategories/${id}`, { limit: String(lim), subId: SUB_ID }); break; }
