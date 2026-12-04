@@ -1,9 +1,11 @@
 // 매일 초특가 데이터 수집기 — GitHub Actions에서 2시간마다 실행.
-// 평소: 골드박스 1 + 카테고리 6 + 키워드 13(돌려가며) = 20회. 수동 bulk: 키워드 전부 검색(최대 110회).
+// 평소: 골드박스 1 + 카테고리 6 + 키워드 13(돌려가며) = 20회. picks.json 에 상품이 있으면 최대 11회 더.
+// 수동 bulk: 키워드 전부 검색(최대 110회 + picks).
 // 한도: 검색 1분당 50회, 도달하면 24시간 제한 (파트너스 공식 문서). 호출 간격 3초 = 1분당 최대 20회.
 // 키는 GitHub Secrets(COUPANG_ACCESS_KEY / COUPANG_SECRET_KEY)에서만 읽는다.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { PICK_SEARCH_CALLS, readPicks, resolvePicks } from './picks.mjs';
 
 const AK = process.env.COUPANG_ACCESS_KEY;
 const SK = process.env.COUPANG_SECRET_KEY;
@@ -13,6 +15,10 @@ if (!AK || !SK) { console.log('키 없음: 건너뜀'); process.exit(0); }
 
 const HOST = 'https://api-gateway.coupang.com';
 const BASE = '/v2/providers/affiliate_open_api/apis/openapi/v1/products';
+// 로켓프레시 마감세일 페이지 주소(https://www.coupang.com/...). 넣으면 파트너스 링크로 바꿔 deals.json 에 담고
+// 앱에 배너가 나온다. 비어 있으면 배너도 없다.
+const CLOSING_SALE_URL = process.env.CLOSING_SALE_URL || '';
+const DEEPLINK = '/v2/providers/affiliate_open_api/apis/openapi/v1/deeplink';
 // 앱 카테고리 키 → 쿠팡 카테고리 ID
 const CATS = { food: 1012, living: 1014, kitchen: 1013, appliance: 1016, beauty: 1010, fashion: 1001 };
 const LIMIT = 100;            // bestcategories 최대 100 (기본 20)
@@ -22,6 +28,8 @@ const MIN_ITEMS = 30;         // 이보다 적으면 기존 파일 유지
 const SEARCH_LIMIT = 10;      // 검색 1회 최대 10개
 const PER_RUN = 13;           // 평소 실행당 검색 키워드 수
 const MAX_CALLS = BULK ? 110 : 20;
+const PICK_EXTRA = PICK_SEARCH_CALLS + 1; // picks 검색 + deeplink 1회
+let limit = MAX_CALLS; // picks 가 쓴 만큼 늘려 키워드 검색 몫을 지킨다
 const GAP_MS = 3000;
 const KEEP_MS = 48 * 3600 * 1000; // 검색 상품 보관 기간
 const SLOT_MS = 2 * 3600 * 1000;  // 키워드 순번을 바꾸는 단위(2시간)
@@ -53,16 +61,20 @@ function signedDate(d = new Date()) {
 class LimitError extends Error {}
 let calls = 0;
 let stopped = false; // 한도 오류가 나면 이후 호출을 모두 막는다
-async function call(path, params) {
+const pool = []; // 이번 실행에서 받은 상품 원본(picks 를 호출 없이 먼저 맞춰 본다)
+async function call(path, params, json) {
   if (stopped) throw new LimitError('한도 오류로 중단됨');
-  if (calls >= MAX_CALLS) throw new LimitError(`호출 상한 ${MAX_CALLS}회 도달`);
+  if (calls >= limit) throw new LimitError(`호출 상한 ${limit}회 도달`);
   if (calls > 0) await new Promise((done) => setTimeout(done, GAP_MS));
   calls++;
   const query = new URLSearchParams(params).toString();
   const dt = signedDate();
-  const sig = crypto.createHmac('sha256', SK).update(dt + 'GET' + path + query).digest('hex');
+  const method = json ? 'POST' : 'GET';
+  const sig = crypto.createHmac('sha256', SK).update(dt + method + path + query).digest('hex');
   const res = await fetch(`${HOST}${path}${query ? '?' + query : ''}`, {
-    headers: { Authorization: `CEA algorithm=HmacSHA256, access-key=${AK}, signed-date=${dt}, signature=${sig}` },
+    method,
+    headers: { Authorization: `CEA algorithm=HmacSHA256, access-key=${AK}, signed-date=${dt}, signature=${sig}`, 'Content-Type': 'application/json' },
+    body: json ? JSON.stringify(json) : undefined,
   });
   const body = await res.json().catch(() => ({}));
   const msg = `${body.rMessage ?? body.message ?? ''}`;
@@ -73,7 +85,9 @@ async function call(path, params) {
   if (!res.ok || String(body.rCode ?? '0') !== '0') throw new Error(`${path} ${res.status} ${msg}`);
   // 검색 API는 data.productData, 나머지는 data 가 목록이다
   const list = body.data?.productData ?? body.data;
-  return Array.isArray(list) ? list : [];
+  if (!Array.isArray(list)) return [];
+  pool.push(...list.filter((r) => r?.productId));
+  return list;
 }
 // 더 큰 이미지(512x512)를 먼저 요청하고, 거부되면 기본 크기로 다시 요청
 async function get(path, params) {
@@ -127,12 +141,54 @@ for (const [cat, id] of Object.entries(CATS)) {
   if (list) add(list, cat); else fails++;
 }
 
-// 키워드 검색: bulk면 전부, 평소엔 2시간 단위 순번으로 15개
+// 마감세일 배너 링크: 같은 주소로 이미 만든 것이 있으면 다시 호출하지 않는다
+let links;
+if (CLOSING_SALE_URL && !stopped) {
+  try {
+    const prev = JSON.parse(fs.readFileSync('deals.json', 'utf8')).links;
+    if (prev?.closingSaleSource === CLOSING_SALE_URL) links = prev;
+  } catch { /* 이전 파일 없음 */ }
+  if (!links) {
+    try {
+      const [made] = await call(DEEPLINK, {}, { coupangUrls: [CLOSING_SALE_URL], subId: SUB_ID });
+      if (made?.shortenUrl) links = { closingSale: made.shortenUrl, closingSaleSource: CLOSING_SALE_URL };
+    } catch (e) { fails++; console.error(`deeplink: ${e.message}`); }
+  }
+}
+
+// 이건 꼭 사세요: 저장소의 picks.json (사장님이 직접 편집)
+const warn = (m) => console.log(`::warning::${m}`); // Actions 화면에 노란 경고로 보인다
+let picks = [];
+const wanted = fs.existsSync('picks.json') ? readPicks(fs.readFileSync('picks.json', 'utf8'), warn) : [];
+if (wanted.length > 0 && !stopped) {
+  let prev = [];
+  try { prev = JSON.parse(fs.readFileSync('deals.json', 'utf8')).picks ?? []; } catch { /* 이전 파일 없음 */ }
+  const before = calls;
+  limit += PICK_EXTRA;
+  try {
+    picks = await resolvePicks({
+      picks: wanted, pool, prev, now: NOW, warn,
+      search: async (keyword) => {
+        try { return await call(`${BASE}/search`, { keyword, limit: String(SEARCH_LIMIT), subId: SUB_ID, imageSize: '512x512' }); }
+        catch (e) { if (e instanceof LimitError) throw e; fails++; console.error(`picks 검색(${keyword}): ${e.message}`); return []; }
+      },
+      deeplink: async (coupangUrls) => {
+        try { return await call(DEEPLINK, {}, { coupangUrls, subId: SUB_ID }); }
+        catch (e) { if (e instanceof LimitError) throw e; fails++; console.error(`picks deeplink: ${e.message}`); return []; }
+      },
+    });
+  } catch (e) { fails++; console.error(`picks: ${e.message}`); }
+  limit = MAX_CALLS + (calls - before);
+  console.log(`picks ${picks.length}/${wanted.length}개`);
+}
+
+// 키워드 검색: bulk면 전부, 평소엔 2시간 단위 순번으로 13개
 let words = ALL_WORDS;
 if (!BULK) {
   const start = (Math.floor(Date.now() / SLOT_MS) * PER_RUN) % ALL_WORDS.length;
   words = Array.from({ length: Math.min(PER_RUN, ALL_WORDS.length) }, (_, i) => ALL_WORDS[(start + i) % ALL_WORDS.length]);
 }
+words = words.slice(0, Math.max(0, limit - calls)); // 호출 상한 안에서만
 let found = 0, searched = 0;
 for (const { cat, w } of words) {
   const key = w.split(' ')[0];
@@ -166,5 +222,5 @@ try {
   }
 } catch (e) { console.error(`기존 파일 읽기 실패: ${e.message}`); }
 
-fs.writeFileSync('deals.json', JSON.stringify({ version: 1, fetchedAt: NOW, source: 'live', items }));
+fs.writeFileSync('deals.json', JSON.stringify({ version: 1, fetchedAt: NOW, source: 'live', links, items, picks }));
 console.log(`저장: ${items.length}개 (검색 새로 ${found}개, 유지 ${kept}개, 키워드 ${searched}/${words.length}), 호출 ${calls}회, 실패 ${fails}건${BULK ? ', bulk' : ''}`, JSON.stringify(count));
