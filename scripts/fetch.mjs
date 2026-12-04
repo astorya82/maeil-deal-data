@@ -92,6 +92,8 @@ const map = (r, cat) => ({
   isFreeShipping: !!r.isFreeShipping,
   cat,
   categoryName: r.categoryName,
+  ...(r.originalPrice ? { originalPrice: Number(r.originalPrice) } : {}),
+  ...(r.discountRate ? { discountRate: Number(r.discountRate) } : {}),
   fetchedAt: NOW,
 });
 
@@ -111,7 +113,7 @@ const add = (list, cat, quota = QUOTA[cat], source) => [...list].sort((a, b) => 
 });
 
 let fails = 0;
-try { add(await get(`${BASE}/goldbox`, { subId: SUB_ID }), 'gold'); } catch (e) { fails++; console.error(e.message); }
+try { const gb = await get(`${BASE}/goldbox`, { subId: SUB_ID }); console.log(`골드박스 원본 ${gb.length}개, 필드: ${Object.keys(gb[0] || {}).join(',')}`); add(gb, 'gold'); } catch (e) { fails++; console.error(e.message); }
 for (const [cat, id] of Object.entries(CATS)) {
   if (stopped) break;
   let list = null;
