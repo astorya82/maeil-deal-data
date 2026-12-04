@@ -1,5 +1,5 @@
 // 매일 초특가 데이터 수집기 — GitHub Actions에서 2시간마다 실행.
-// 평소: 골드박스 1 + 카테고리 4 + 키워드 15(돌려가며) = 20회. 수동 bulk: 키워드 전부 검색(최대 110회).
+// 평소: 골드박스 1 + 카테고리 6 + 키워드 13(돌려가며) = 20회. 수동 bulk: 키워드 전부 검색(최대 110회).
 // 한도: 검색 1분당 50회, 도달하면 24시간 제한 (파트너스 공식 문서). 호출 간격 3초 = 1분당 최대 20회.
 // 키는 GitHub Secrets(COUPANG_ACCESS_KEY / COUPANG_SECRET_KEY)에서만 읽는다.
 import crypto from 'node:crypto';
@@ -14,13 +14,13 @@ if (!AK || !SK) { console.log('키 없음: 건너뜀'); process.exit(0); }
 const HOST = 'https://api-gateway.coupang.com';
 const BASE = '/v2/providers/affiliate_open_api/apis/openapi/v1/products';
 // 앱 카테고리 키 → 쿠팡 카테고리 ID
-const CATS = { food: 1012, living: 1014, kitchen: 1013, beauty: 1010 };
+const CATS = { food: 1012, living: 1014, kitchen: 1013, appliance: 1016, beauty: 1010, fashion: 1001 };
 const LIMIT = 100;            // bestcategories 최대 100 (기본 20)
-const MAX_PRICE = 10000;
-const QUOTA = { gold: 5, food: LIMIT, living: 30, kitchen: 20, beauty: 20 };
+const MAX_PRICE = 15000;
+const QUOTA = { gold: LIMIT, food: LIMIT, living: 30, kitchen: 20, appliance: 10, beauty: 20, fashion: 10 };
 const MIN_ITEMS = 30;         // 이보다 적으면 기존 파일 유지
 const SEARCH_LIMIT = 10;      // 검색 1회 최대 10개
-const PER_RUN = 15;           // 평소 실행당 검색 키워드 수
+const PER_RUN = 13;           // 평소 실행당 검색 키워드 수
 const MAX_CALLS = BULK ? 110 : 20;
 const GAP_MS = 3000;
 const KEEP_MS = 48 * 3600 * 1000; // 검색 상품 보관 기간
@@ -30,17 +30,17 @@ const SLOT_MS = 2 * 3600 * 1000;  // 키워드 순번을 바꾸는 단위(2시�
 const KEYWORDS = {
   food: [
     '콩나물', '숙주', '두부 1모', '순두부', '팽이버섯', '새송이버섯', '느타리버섯', '표고버섯', '애호박', '오이',
-    '가지', '당근', '감자', '고구마', '양파', '대파', '쪽파', '부추', '깻잎', '상추',
-    '양배추', '배추', '무 1개', '시금치', '청경채', '브로콜리', '파프리카', '피망', '청양고추', '마늘',
-    '생강', '토마토', '방울토마토', '바나나', '사과', '귤', '레몬', '계란', '메추리알', '우유',
-    '두유', '요구르트', '요거트', '치즈', '어묵', '맛살', '햄', '소시지', '라면', '컵라면',
-    '우동', '국수', '당면', '떡볶이떡', '만두', '즉석밥', '김 도시락', '참치캔', '김치', '단무지',
+    '옥수수', '당근', '감자', '고구마', '양파', '대파', '쪽파', '부추', '깻잎', '상추',
+    '양배추', '배추', '세척무', '시금치', '청경채', '브로콜리', '파프리카', '피망', '청양고추', '마늘',
+    '생강', '토마토', '방울토마토', '바나나', '사과', '감귤', '레몬', '계란', '메추리알', '우유',
+    '두유', '요구르트', '요거트', '치즈', '어묵', '맛살', '슬라이스햄', '소시지', '라면', '컵라면',
+    '우동', '국수', '당면', '떡볶이떡', '만두', '즉석밥', '도시락김', '참치캔', '김치', '단무지',
     '생수', '탄산수', '식빵', '모닝빵', '과자', '초콜릿', '커피믹스', '녹차', '두부면', '숙주나물',
   ],
   living: [
     '물티슈', '휴지', '키친타월', '수세미', '고무장갑', '행주', '주방세제', '세탁세제', '섬유유연제', '비닐봉투',
     '지퍼백', '위생장갑', '위생백', '쿠킹호일', '종이컵', '나무젓가락', '칫솔', '치약', '비누', '샴푸',
-    '면봉', '화장솜', '마스크', '건전지', '쓰레기봉투', '청소포', '락스', '빨래집게', '수건', '일회용 수저',
+    '면봉', '화장솜', '마스크', '건전지', '쓰레기봉투', '청소포', '락스', '빨래집게', '수건', '일회용수저',
   ],
 };
 const ALL_WORDS = Object.entries(KEYWORDS).flatMap(([cat, ws]) => ws.map((w) => ({ cat, w })));
@@ -66,7 +66,7 @@ async function call(path, params) {
   });
   const body = await res.json().catch(() => ({}));
   const msg = `${body.rMessage ?? body.message ?? ''}`;
-  if (res.status === 429 || /too many|rate limit|호출.{0,10}(초과|제한)/i.test(msg)) {
+  if (res.status === 429 || res.status === 403 || /too many|rate limit|호출.{0,10}(초과|제한)/i.test(msg)) {
     stopped = true;
     throw new LimitError(`${path} 한도 오류 ${res.status} ${msg}`);
   }
@@ -99,6 +99,7 @@ const map = (r, cat) => ({
 
 const items = [];
 const seen = new Set();
+const over = new Set(); // 이번에 받은 값이 상한을 넘은 상품: 이전 값도 버린다
 const count = {};
 // 가격 낮은 순으로 정렬한 뒤 quota만큼 남긴다
 const add = (list, cat, quota = QUOTA[cat], source) => [...list].sort((a, b) => Number(a.productPrice) - Number(b.productPrice)).forEach((r) => {
@@ -106,7 +107,9 @@ const add = (list, cat, quota = QUOTA[cat], source) => [...list].sort((a, b) => 
   if (!p.id || !p.url || !p.image || !p.price || seen.has(p.id)) return;
   // 숙박·레저 이용권 같은 여행 상품은 빼낸다
   if (/투어|여행|항공|숙박/.test(p.categoryName || '') || /travel/i.test(p.image)) return;
-  if (p.price > MAX_PRICE || (count[cat] ?? 0) >= quota) return;
+  // 골드박스(오늘의 특가)는 가격 제한 없이 전부 담는다
+  if (cat !== 'gold' && p.price > MAX_PRICE) { over.add(p.id); return; }
+  if ((count[cat] ?? 0) >= quota) return;
   if (source) p.source = source;
   count[cat] = (count[cat] ?? 0) + 1;
   seen.add(p.id); items.push(p);
@@ -146,18 +149,22 @@ for (const { cat, w } of words) {
   found += items.length - before;
 }
 
+// 한도 오류면 파일을 새로 쓰지 않고 기존 결과를 그대로 둔다
+if (stopped) { console.error(`한도 오류: 호출 ${calls}회에서 중단, 기존 파일 유지`); process.exit(1); }
+// 이번에 받은 것만으로 판단한다(이전 검색 상품으로 채워지면 수집 실패가 가려진다)
+if (items.length < MIN_ITEMS) { console.error(`상품 ${items.length}개뿐: 기존 파일 유지`); process.exit(1); }
+
 // 이전 검색 상품 중 48시간이 안 지난 것은 유지(이번에 다시 받은 상품은 새 값 우선)
 let kept = 0;
 try {
   const old = JSON.parse(fs.readFileSync('deals.json', 'utf8'));
   for (const p of old.items ?? []) {
-    if (p.source !== 'search' || seen.has(p.id)) continue;
+    if (p.source !== 'search' || seen.has(p.id) || over.has(p.id)) continue;
     const at = Date.parse(p.fetchedAt || old.fetchedAt || 0);
     if (!(Date.now() - at < KEEP_MS) || p.price > MAX_PRICE) continue;
-    seen.add(p.id); items.push(p); kept++;
+    seen.add(p.id); items.push({ ...p, fetchedAt: new Date(at).toISOString() }); kept++;
   }
 } catch (e) { console.error(`기존 파일 읽기 실패: ${e.message}`); }
 
-if (items.length < MIN_ITEMS) { console.error(`상품 ${items.length}개뿐: 기존 파일 유지`); process.exit(1); }
 fs.writeFileSync('deals.json', JSON.stringify({ version: 1, fetchedAt: NOW, source: 'live', items }));
-console.log(`저장: ${items.length}개 (검색 새로 ${found}개, 유지 ${kept}개, 키워드 ${searched}/${words.length}), 호출 ${calls}회, 실패 ${fails}건${BULK ? ', bulk' : ''}${stopped ? ', 한도 중단' : ''}`, JSON.stringify(count));
+console.log(`저장: ${items.length}개 (검색 새로 ${found}개, 유지 ${kept}개, 키워드 ${searched}/${words.length}), 호출 ${calls}회, 실패 ${fails}건${BULK ? ', bulk' : ''}`, JSON.stringify(count));
