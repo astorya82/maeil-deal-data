@@ -108,6 +108,7 @@ const map = (r, cat) => ({
   categoryName: r.categoryName,
   ...(r.originalPrice ? { originalPrice: Number(r.originalPrice) } : {}),
   ...(r.discountRate ? { discountRate: Number(r.discountRate) } : {}),
+  ...(Number(r.rank) > 0 ? { rank: Number(r.rank) } : {}),
   fetchedAt: NOW,
 });
 
