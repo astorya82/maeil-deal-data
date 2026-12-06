@@ -230,17 +230,42 @@ for (const p of items) if (p.source === 'search' && RECAT[p.categoryName]) p.cat
 // 검색 API 이미지는 광고 추적용 경유 주소(ads-partners.coupang.com/image1/…: 302, 캐시 금지, 쿠키)다.
 // 폰 WebView에서 늦거나 안 뜰 수 있어, 경유 주소가 가리키는 쿠팡 CDN 주소로 바꿔 담는다(실패하면 그대로 둔다)
 const VIA = /^https:\/\/ads-partners\.coupang\.com\/image1\//;
+const CDN = /^https:\/\/[a-z0-9-]+\.coupangcdn\.com\/thumbnails\//; // 상품 썸네일만(잘못된 경유 주소는 /image/affiliate/ 기본 배너로 넘어간다)
+const IMG_HEADERS = { 'User-Agent': 'Mozilla/5.0 (compatible; maeil-deal-data)', Accept: 'image/*' };
+const IMG_TIMEOUT = 8000;
+const IMG_CONCURRENCY = 10;
+const drop = (res) => { try { res.body?.cancel().catch(() => {}); } catch { /* 본문 없음 */ } };
+// 1) HEAD 로 Location 읽기 → 2) 거부되면 GET(redirect: manual) → 3) 그래도 없으면 따라간 뒤 최종 주소(res.url).
+// CDN 주소를 못 얻으면 원래 주소를 그대로 둔다
 async function directImage(url) {
+  for (const method of ['HEAD', 'GET']) {
+    try {
+      const res = await fetch(url, { method, redirect: 'manual', headers: IMG_HEADERS, signal: AbortSignal.timeout(IMG_TIMEOUT) });
+      drop(res);
+      const to = res.headers.get('location') || '';
+      if (CDN.test(to)) return to;
+    } catch { /* 다음 방법 */ }
+  }
   try {
-    const res = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(5000) });
-    const to = res.headers.get('location') || '';
-    return /^https:\/\/[a-z0-9-]+\.coupangcdn\.com\//.test(to) ? to : url;
-  } catch { return url; }
+    const res = await fetch(url, { headers: IMG_HEADERS, signal: AbortSignal.timeout(IMG_TIMEOUT) });
+    drop(res);
+    if (res.ok && CDN.test(res.url)) return res.url;
+  } catch { /* 원래 주소 유지 */ }
+  return url;
+}
+// 동시에 최대 IMG_CONCURRENCY 개
+async function resolveImages(list) {
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) {
+      const p = list[next++];
+      p.image = await directImage(p.image);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(IMG_CONCURRENCY, list.length) }, worker));
 }
 const via = [...items, ...picks].filter((p) => VIA.test(p.image ?? ''));
-for (let i = 0; i < via.length; i += 8) {
-  await Promise.all(via.slice(i, i + 8).map(async (p) => { p.image = await directImage(p.image); }));
-}
+await resolveImages(via);
 console.log(`이미지 경유 주소 ${via.length}개 중 ${via.filter((p) => !VIA.test(p.image)).length}개를 CDN 주소로 바꿈`);
 
 fs.writeFileSync('deals.json', JSON.stringify({ version: 1, fetchedAt: NOW, source: 'live', links, items, picks }));
