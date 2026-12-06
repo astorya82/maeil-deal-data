@@ -223,5 +223,25 @@ try {
   }
 } catch (e) { console.error(`기존 파일 읽기 실패: ${e.message}`); }
 
+// 키워드 검색은 키워드 묶음(생활 등)으로 담겨 샴푸·수세미가 생활에 섞인다. 쿠팡 분류명으로 앱 탭을 다시 정한다
+const RECAT = { '뷰티': 'beauty', '주방용품': 'kitchen', '가전디지털': 'appliance' };
+for (const p of items) if (p.source === 'search' && RECAT[p.categoryName]) p.cat = RECAT[p.categoryName];
+
+// 검색 API 이미지는 광고 추적용 경유 주소(ads-partners.coupang.com/image1/…: 302, 캐시 금지, 쿠키)다.
+// 폰 WebView에서 늦거나 안 뜰 수 있어, 경유 주소가 가리키는 쿠팡 CDN 주소로 바꿔 담는다(실패하면 그대로 둔다)
+const VIA = /^https:\/\/ads-partners\.coupang\.com\/image1\//;
+async function directImage(url) {
+  try {
+    const res = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    const to = res.headers.get('location') || '';
+    return /^https:\/\/[a-z0-9-]+\.coupangcdn\.com\//.test(to) ? to : url;
+  } catch { return url; }
+}
+const via = [...items, ...picks].filter((p) => VIA.test(p.image ?? ''));
+for (let i = 0; i < via.length; i += 8) {
+  await Promise.all(via.slice(i, i + 8).map(async (p) => { p.image = await directImage(p.image); }));
+}
+console.log(`이미지 경유 주소 ${via.length}개 중 ${via.filter((p) => !VIA.test(p.image)).length}개를 CDN 주소로 바꿈`);
+
 fs.writeFileSync('deals.json', JSON.stringify({ version: 1, fetchedAt: NOW, source: 'live', links, items, picks }));
 console.log(`저장: ${items.length}개 (검색 새로 ${found}개, 유지 ${kept}개, 키워드 ${searched}/${words.length}), 호출 ${calls}회, 실패 ${fails}건${BULK ? ', bulk' : ''}`, JSON.stringify(count));
